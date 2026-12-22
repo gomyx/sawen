@@ -1,90 +1,62 @@
 # sawen
 
-sawen is a TypeScript utility that inspects dates and durations for month add issues and returns a precise exit code.
+Log template miner CLI: sawen collapses millions of raw log lines into the handful of message shapes that produced them.
 
-sawen - month add for dates and durations, in TypeScript
-
-## More docs
-
-- [Usage](./USAGE.md)
-- [Design](./DESIGN.md)
-- [Releases](https://github.com/gomyx/sawen/releases)
-- [Wiki](https://github.com/gomyx/sawen/wiki)
-
-## Motivation
-
-Background. Adding a month to January 31 has no single right answer. On top of that, time zone abbreviations like CST are ambiguous across regions.
-
-## Running it
+## Example
 
 ```sh
-npx sawen sample.time
+journalctl -u billing --since "1 hour ago" -o cat | sawen
 ```
 
-From code:
-
-```ts
-import { run } from "./index";
-
-process.exitCode = run(["--fail-fast", "sample.time"]);
+```
+ count  first     template
+ 48211  09:00:02  GET /api/invoice/<int> 200 <dur>
+  1630  09:00:11  cache miss for tenant <hex>
+    97  09:14:40  retrying payment <uuid> attempt <int>
+     4  09:52:07  connection reset by peer <ip>:<port>
 ```
 
-Exit codes: 0 clean, 1 findings, 2 unreadable input.
+Read it from the bottom. The rare shapes are usually the reason you opened the logs.
 
-## What it catches
+## How lines become templates
 
-- ISO 8601 allows week dates and ordinal dates as well as calendar dates.
-- The IANA time zone database changes several times a year.
-- Leap seconds exist in UTC but most systems ignore them.
-- Epoch timestamps can be seconds, milliseconds or microseconds.
+Each line is split on spaces and punctuation that commonly separates fields. Tokens that are obviously variable (numbers, addresses, durations, UUIDs, long hexadecimal strings, quoted text) are replaced with a placeholder first. The remaining lines are then grouped by token count, and two lines in a group merge when at least six of every ten positions are identical. Positions that differ become `<*>`.
 
-## Getting it
+The threshold is adjustable with `--similarity`. Raise it when unrelated messages are being glued together, lower it when one message is scattered over many rows because it embeds usernames.
 
-```sh
-npm install github:gomyx/sawen
-```
+## Installing
 
-Single file, standard library only. Works on Node 20 or newer.
+sawen is written in Go and builds with `go build`. The binary runs on Linux and macOS. Memory grows with the number of distinct templates and stays level as line counts climb; a 4 GB file with two hundred shapes needs about 30 MB.
 
 ## Flags
 
-| Option | Effect |
-|---|---|
-| `-` | read from stdin |
-| `--silent` | suppress output; rely on the exit code |
-| `--format ndjson` | one JSON object per finding |
-| `--write` | save a repaired copy as <input>.fixed |
+| Flag | Default | Meaning |
+|---|---|---|
+| `--top N` | 40 | show only the N most frequent rows |
+| `--rare N` | off | show only shapes seen N times or fewer |
+| `--field msg` | whole line | read JSON lines and mine this key |
+| `--mask REGEX` | none | treat matches as variable, may be repeated |
+| `--save FILE` | none | write templates for later comparison |
 
-## Known gaps
+## Spotting what changed
 
-Only the common dialects are covered; exotic ones are reported as unknown.
+Save the shapes from a quiet period, then compare during an incident:
 
-## Helping out
-
-If it mis-reports something, attach the input; that is all I need.
-
-## Notes on dates and durations
-
-Adding a month to January 31 has no single right answer. Time zone abbreviations like CST are ambiguous across regions. ISO 8601 allows week dates and ordinal dates as well as calendar dates. The IANA time zone database changes several times a year. Leap seconds exist in UTC but most systems ignore them. Epoch timestamps can be seconds, milliseconds or microseconds.
-
-## Sample output
-
-```
-sawen [repair] timestamp #1: adding a month to January 31 has no single right answer
-sawen [repair] timestamp #2: time zone abbreviations like CST are ambiguous across region
-sawen [pass] timestamp #3: ISO 8601 allows week dates and ordinal dates as well as cale
-sawen [pass] timestamp #4: the IANA time zone database changes several times a year
-sawen [note] timestamp #5: leap seconds exist in UTC but most systems ignore them
+```sh
+sawen --save calm.tpl < yesterday.log
+sawen --novel calm.tpl < now.log
 ```
 
-## Tests
+Only templates absent from the saved file are printed. This finds a new stack trace among a flood of routine noise much faster than scrolling, and it survives restarts that change process ids and port numbers because those were masked away before matching.
 
-Each rule has a fixture under tests/ and an expected report; the runner diffs them exactly. A fixed bug gets a new fixture.
+## Multiline records
 
-## Choices made
+Java and Python traces span many lines. With `--join '^\s'` any line beginning with whitespace is attached to the one above, so a whole traceback counts as one event. For Python, add `--join '^Traceback'` to keep the exception name with its frames.
 
-Flags only, no config file. Output is ordered and reproducible. Ambiguity is reported, never guessed.
+## Caveats
 
-## History
+Grouping is greedy and order dependent: the first line of a shape seeds its template, so feeding the same file backwards can yield slightly different placeholders. Counts are unaffected in practice. Binary junk is skipped with a tally on standard error. Lines longer than 16 KiB are cut, and the cut is noted beside the template so you know the tail was never compared.
 
-- main: work in progress.
+## Privacy
+
+Everything happens in memory on the machine where you run it. Saved template files hold only the masked shapes, so they can usually be pasted into a ticket without exposing customer addresses, though a quick skim first is still wise.
